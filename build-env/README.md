@@ -18,6 +18,7 @@ Windows PC, using WSL2 Ubuntu 20.04 (the officially supported host for 17.1).
 ```
 wsl -d Ubuntu -u root -- bash 01-setup-host.sh      # once: packages + repo
 wsl -d Ubuntu -- bash 02-sync.sh                    # ~70 GB into ~/lineage (ext4 inside WSL)
+wsl -d Ubuntu -- bash 02b-prepare-patched-projects.sh  # after EVERY repo sync / fetch, see below
 wsl -d Ubuntu -- bash 03-overlay-local-tree.sh      # this repo (incl. uncommitted edits) + patches/ into the tree
 wsl -d Ubuntu -- bash 04-build.sh                   # libbt-vendor + audio HAL only
 wsl -d Ubuntu -- bash 04-build.sh bacon             # full flashable zip
@@ -25,6 +26,16 @@ wsl -d Ubuntu -- bash 05-make-magisk-modules.sh     # artifacts\<module-id>.zip 
 wsl -d Ubuntu -- bash 05b-make-key-migration.sh     # artifacts\key-migration-hazouph-to-aosp.zip
 INSTALLCLEAN=1 bash 04-build.sh bacon, then 07b-make-rom-release.sh   # ROM release in artifacts\rom-release\
 ```
+
+**Updating the sources later** (new LineageOS security backports, WebView): `repo sync` (or `repo sync -n`)
+re-fetches with the manifest's `--depth=1`, which cuts every project's history back to one commit.
+HazouPH's `apply_patch.sh` recognises already-applied patches by their Change-Id in `git log`, so with
+the history gone it applies them again and the build stops at envsetup with
+`Applying LineageOS patches has failed` (seen 2026-11-27: `frameworks/base`, 3 commits reachable).
+After any sync run `02b-prepare-patched-projects.sh` (resets HazouPH's projects, deepens the history),
+then 03 + 04 as usual. To see first what a sync would bring: `repo sync -n` and compare
+`refs/remotes/m/lineage-17.1` before/after per project. Projects pinned by a `patches/<project>/BASE`
+do not move with a sync - update `BASE` deliberately if wanted.
 
 ## Changes to other repos: `patches/`
 
