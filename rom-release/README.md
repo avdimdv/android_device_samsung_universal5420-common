@@ -11,6 +11,18 @@ Use at your own risk.
 | `key-migration-hazouph-to-aosp.zip` | Only when switching **from HazouPH's 17.1 with data kept** (see Install) |
 | `SHA256SUMS` | Checksums |
 
+## New in build 20261128
+
+- **Less standby drain on Wi-Fi.** Android 10 kept the mDNS daemon (`mdnsd`) running as soon as any
+  app – in practice Google Play services – opened a network-discovery connection, so every device
+  announcing itself on the home network (TVs, Chromecasts, printers) woke the tablet from sleep.
+  It now runs only while an app is actually searching and stops 10 s afterwards, as in Android 12.
+  Measured on a Galaxy Alpha with the same framework: 407 → 27 wake-ups in about 20 minutes.
+- **Android System WebView 158** (from the LineageOS 17.1 tree).
+
+Updating from 20261126/20261127: install the zip in TWRP, wipe Dalvik/Cache, reboot – no key
+migration needed.
+
 ## What is different from HazouPH's prebuilt ROM
 
 Everything the `chagall_fixes` module and `chagall_kernel_nohook.zip` do, now inside the image:
