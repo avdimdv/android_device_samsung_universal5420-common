@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: alpha-build <alpha-build@localhost>
+Date: Sat, 28 Nov 2026 15:35:37 +0100
+Subject: [PATCH 2/2] NsdService: start mdnsd only while a request is
+ outstanding
+
+Android 10 starts mdnsd as soon as any app connects an NsdManager
+(CMD_CHANNEL_HALF_CONNECTED) and stops it only when the last client
+disconnects. Google Play services keeps a client connected for its whole
+life, so mdnsd runs permanently, stays joined to 224.0.0.251 and every
+mDNS announcement on the Wi-Fi (TVs, Chromecasts, printers) is passed by
+the Wi-Fi firmware and wakes the CPU from suspend.
+
+Measured on the Galaxy Alpha (bcmdhd, screen off): 407 of 411 resumes
+in 20 min were the Wi-Fi interrupt, wlan_rx_wake held the phone awake
+42 % of the time, standby drain ~11 %/h. Stopping mdnsd cut the packets
+reaching the host from 188 to 5 per 2 minutes.
+
+Backport of the Android 12 behaviour: the first discover/register/resolve
+request starts mdnsd (netd's start-service waits until it is running),
+and it is stopped 10 s after the last outstanding request ends (netd
+refuses the stop while it still has requests itself). Disabling NSD
+stops it at once. NsdServiceTest still expects the old start-on-connect.
+
+Change-Id: I3b75b663ec930cd5d9a2a06fb7462c47a8a9b56a
+---
+ .../java/com/android/server/NsdService.java   | 68 +++++++++++++++----
+ 1 file changed, 54 insertions(+), 14 deletions(-)
+
+diff --git a/services/core/java/com/android/server/NsdService.java b/services/core/java/com/android/server/NsdService.java
+index 3efef017d24f..890ce5ae10a7 100644
+--- a/services/core/java/com/android/server/NsdService.java
++++ b/services/core/java/com/android/server/NsdService.java
+@@ -83,6 +83,19 @@ public class NsdService extends INsdManager.Stub {
+     private static final int INVALID_ID = 0;
+     private int mUniqueId = 1;
+ 
++    /*
++     * mdnsd runs only while a discover/register/resolve request is outstanding: it is
++     * started by the first request and stopped MDNS_STOP_DELAY_MS after the last one
++     * ends (the Android 12 behaviour). Android 10 started it as soon as any app merely
++     * connected an NsdManager and stopped it only when the last such app went away.
++     * Play services keeps one connected, so mdnsd stayed in the 224.0.0.251 group all
++     * the time and every mDNS packet on the Wi-Fi woke the CPU from suspend.
++     * mDaemonStarted is only touched on the state machine thread.
++     */
++    private static final int MDNS_STOP_DELAY_MS = 10000;
++    private static final int STOP_DAEMON_IF_IDLE = NsdManager.NATIVE_DAEMON_EVENT + 100;
++    private boolean mDaemonStarted = false;
++
+     private class NsdStateMachine extends StateMachine {
+ 
+         private final DefaultState mDefaultState = new DefaultState();
+@@ -120,6 +133,30 @@ public class NsdService extends INsdManager.Stub {
+             registerForNsdSetting();
+         }
+ 
++        private void startDaemonIfNeeded() {
++            removeMessages(STOP_DAEMON_IF_IDLE);
++            if (!mDaemonStarted) {
++                if (DBG) Slog.d(TAG, "Starting mdnsd for a request");
++                mDaemon.start();
++                mDaemonStarted = true;
++            }
++        }
++
++        private void scheduleStopDaemonIfIdle() {
++            if (mDaemonStarted && mIdToClientInfoMap.size() == 0) {
++                removeMessages(STOP_DAEMON_IF_IDLE);
++                sendMessageDelayed(STOP_DAEMON_IF_IDLE, MDNS_STOP_DELAY_MS);
++            }
++        }
++
++        private void stopDaemon() {
++            removeMessages(STOP_DAEMON_IF_IDLE);
++            if (mDaemonStarted) {
++                mDaemon.stop();
++                mDaemonStarted = false;
++            }
++        }
++
+         class DefaultState extends State {
+             @Override
+             public boolean processMessage(Message msg) {
+@@ -153,9 +190,12 @@ public class NsdService extends INsdManager.Stub {
+                             cInfo.expungeAllRequests();
+                             mClients.remove(msg.replyTo);
+                         }
+-                        //Last client
+-                        if (mClients.size() == 0) {
+-                            mDaemon.stop();
++                        scheduleStopDaemonIfIdle();
++                        break;
++                    case STOP_DAEMON_IF_IDLE:
++                        if (mIdToClientInfoMap.size() == 0) {
++                            if (DBG) Slog.d(TAG, "No requests left, stopping mdnsd");
++                            stopDaemon();
+                         }
+                         break;
+                     case AsyncChannel.CMD_CHANNEL_FULL_CONNECTION:
+@@ -214,16 +254,12 @@ public class NsdService extends INsdManager.Stub {
+             @Override
+             public void enter() {
+                 sendNsdStateChangeBroadcast(true);
+-                if (mClients.size() > 0) {
+-                    mDaemon.start();
+-                }
++                // mdnsd is started by the first request, see startDaemonIfNeeded()
+             }
+ 
+             @Override
+             public void exit() {
+-                if (mClients.size() > 0) {
+-                    mDaemon.stop();
+-                }
++                stopDaemon();
+             }
+ 
+             private boolean requestLimitReached(ClientInfo clientInfo) {
+@@ -253,11 +289,8 @@ public class NsdService extends INsdManager.Stub {
+                 int id;
+                 switch (msg.what) {
+                     case AsyncChannel.CMD_CHANNEL_HALF_CONNECTED:
+-                        //First client
+-                        if (msg.arg1 == AsyncChannel.STATUS_SUCCESSFUL &&
+-                                mClients.size() == 0) {
+-                            mDaemon.start();
+-                        }
++                        // A connected client does not start mdnsd any more, its first
++                        // request does (startDaemonIfNeeded)
+                         return NOT_HANDLED;
+                     case AsyncChannel.CMD_CHANNEL_DISCONNECTED:
+                         return NOT_HANDLED;
+@@ -276,6 +309,7 @@ public class NsdService extends INsdManager.Stub {
+                             break;
+                         }
+ 
++                        startDaemonIfNeeded();
+                         id = getUniqueId();
+                         if (discoverServices(id, servInfo.getServiceType())) {
+                             if (DBG) {
+@@ -318,6 +352,7 @@ public class NsdService extends INsdManager.Stub {
+                             break;
+                         }
+ 
++                        startDaemonIfNeeded();
+                         id = getUniqueId();
+                         if (registerService(id, (NsdServiceInfo) msg.obj)) {
+                             if (DBG) Slog.d(TAG, "Register " + msg.arg2 + " " + id);
+@@ -359,6 +394,7 @@ public class NsdService extends INsdManager.Stub {
+                             break;
+                         }
+ 
++                        startDaemonIfNeeded();
+                         id = getUniqueId();
+                         if (resolveService(id, servInfo)) {
+                             clientInfo.mResolvedService = new NsdServiceInfo();
+@@ -377,6 +413,8 @@ public class NsdService extends INsdManager.Stub {
+                     default:
+                         return NOT_HANDLED;
+                 }
++                // a request may have ended (stop, unregister, resolve done, failure)
++                scheduleStopDaemonIfIdle();
+                 return HANDLED;
+             }
+ 
+@@ -765,6 +803,8 @@ public class NsdService extends INsdManager.Stub {
+     public void dump(FileDescriptor fd, PrintWriter pw, String[] args) {
+         if (!DumpUtils.checkDumpPermission(mContext, TAG, pw)) return;
+ 
++        pw.println("mdnsd started: " + mDaemonStarted);
++
+         for (ClientInfo client : mClients.values()) {
+             pw.println("Client Info");
+             pw.println(client);
+-- 
+2.25.1
+
