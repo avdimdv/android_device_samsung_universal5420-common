@@ -48,7 +48,7 @@ the build tree, after resetting it to its manifest revision (or to `BASE` if tha
 | `kernel/samsung/exynos5420` | Wolfson Control regmap hook removed (needed for the speaker EQ/limiter) |
 | `vendor/lineage` | `EXCLUDE_AUDIOFX` guard (AudioFX removed) |
 | `frameworks/av` | camcorder: NV21 encoder input, Codec2 gralloc guards, swcodec APEX `/system/lib` fallback |
-| `frameworks/base` | Play Integrity Basic without root (GmsIntegritySpoof) |
+| `frameworks/base` | Play Integrity Basic without root (GmsIntegritySpoof); mdnsd only runs while an NSD request is outstanding (standby drain from mDNS wake-ups) |
 | `hardware/samsung_slsi/exynos` | libcsc null-plane guard (+ an exynos5430-only codec flag, no effect here) |
 | `packages/apps/Snap` | camera icon not hidden after a fresh flash; no forced software video stabilisation |
 
