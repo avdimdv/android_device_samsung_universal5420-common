@@ -1,8 +1,8 @@
 {
-  "FINGERPRINT": "google/bluejay_beta/bluejay:CANARY/ZP11.261016.008/16754936:user/release-keys",
+  "FINGERPRINT": "google/panther_beta/panther:CANARY/ZP11.261016.008/16754936:user/release-keys",
   "MANUFACTURER": "Google",
-  "MODEL": "Pixel 6a",
+  "MODEL": "Pixel 7",
   "SECURITY_PATCH": "2026-11-05",
-  "DEVICE_INITIAL_SDK_INT": 32,
+  "DEVICE_INITIAL_SDK_INT": 33,
   "spoofVendingBuild": true
 }
